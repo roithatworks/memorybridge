@@ -144,6 +144,21 @@ mb maintain --nightly            # Run nightly TTL purge and auto-pruning
 mb maintain --weekly             # Run weekly health check and low-score pruning
 ```
 
+### Conformance & Propagation Check (`mb check`)
+Computed, not claimed: reasonless asserted edges, duplicate or dangling
+edges, superseded-but-active memories, and expired-but-active facts are
+reported with IDs and exit non-zero. Superseded phrasings are grepped
+across export/synced surfaces (`export_surfaces` in config) and reported
+as file:line propagation warnings; `--strict` makes them fail. Writer
+identity is transport-derived (`writer` column); the caller-claimed
+`client_name` stays a separate unverified field. See
+[docs/ONE_KEEPER.md](docs/ONE_KEEPER.md) for the canonical-store contract.
+
+```bash
+mb check                         # violations fail; propagation warns
+mb check --strict                # propagation hits fail too
+```
+
 ---
 
 ## Ingestion — import your conversation history

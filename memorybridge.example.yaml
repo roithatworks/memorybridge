@@ -84,3 +84,18 @@ noise_patterns: []
 project_aliases: {}
   # acme corp: acme
   # acme-corp: acme
+
+# ---------------------------------------------------------------------------
+# One-keeper sync contract (docs/ONE_KEEPER.md): canonical store per
+# profile. "memorybridge" = this store is the keeper; "external:<name>"
+# = the named surface is. `mb check` warns for undeclared profiles.
+# ---------------------------------------------------------------------------
+canonical: {}
+  # default: "memorybridge"
+  # work: "external:MEMORY.md"
+
+# Restating surfaces `mb check` greps for superseded phrasings: export
+# files and synced copies (files or directories). History/daily-note
+# surfaces do not belong here. Empty = data_dir/exports if it exists.
+export_surfaces: []
+  # - ~/memorybridge/exports

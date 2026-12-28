@@ -73,6 +73,20 @@ DEFAULT_CONFIG: dict[str, Any] = {
     # means no writes permitted anywhere under it — deny by default; F1 ships
     # read tools live, writes stay locked until a prefix is configured here.
     "workspace_write_allowed": [],   # e.g. ["notes/", "scratch/"]
+
+    # One-keeper sync contract (docs/ONE_KEEPER.md): which store is
+    # canonical per profile, so MemoryBridge beside another memory system
+    # is a declared relationship, not a second source of truth. Shape:
+    # {"default": "memorybridge", "work": "external:MEMORY.md"}.
+    # Empty = undeclared; `mb check` warns until it is set.
+    "canonical": {},
+
+    # Restating surfaces `mb check` greps for superseded phrasings:
+    # export files (Memory Passport / model formats) and synced copies.
+    # Paths may be files or directories (searched recursively for text
+    # files). History/daily-note surfaces do not belong here; they may
+    # keep the old words. Empty = data_dir/exports if it exists.
+    "export_surfaces": [],
 }
 
 
@@ -231,3 +245,23 @@ def token_profiles() -> dict[str, str]:
 # load(), just named for what callers there are reading it for.
 load_config = load
 
+
+
+def canonical() -> dict:
+    """Declared canonical store per profile (one-keeper contract)."""
+    raw = load().get("canonical", {}) or {}
+    return {str(k).strip(): str(v).strip() for k, v in raw.items() if str(v).strip()}
+
+
+def export_surfaces() -> list[Path]:
+    """Restating surfaces for the propagation check.
+
+    Config `export_surfaces` wins; default is data_dir/exports when it
+    exists. Explicit paths are returned even if missing so `mb check`
+    can report them rather than silently checking nothing.
+    """
+    raw = load().get("export_surfaces", []) or []
+    if raw:
+        return [Path(str(p)).expanduser() for p in raw]
+    default = data_dir() / "exports"
+    return [default] if default.exists() else []

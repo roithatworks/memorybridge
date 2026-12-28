@@ -8,6 +8,7 @@ no macOS/launchd assumptions.
     mb serve --http      # run the HTTP bridge (for remote MCP clients)
     mb ingest --source claude --file conversations.json
     mb ui                # launch the Streamlit review UI
+    mb check             # computed conformance + propagation check
 """
 from __future__ import annotations
 
@@ -581,6 +582,46 @@ def cmd_consolidate(args: argparse.Namespace) -> int:
         return 1
 
 
+def cmd_check(args: argparse.Namespace) -> int:
+    """Computed conformance + correction-propagation check.
+
+    Violations exit non-zero. Propagation hits (superseded phrasings
+    still on export/synced surfaces) warn with file:line; --strict
+    makes them fail. Discovered edges awaiting confirmation and an
+    undeclared canonical store warn without failing.
+    """
+    data = config.data_dir()
+    db_path = data / "memory.db"
+    if not db_path.exists():
+        print(f"Database not found: {db_path} (run `mb init` first)")
+        return 1
+    os.environ.setdefault("MEMORYBRIDGE_NO_EMBED", "1")
+    from db.store import MemoryStore
+    from db.check import run_check, check_ok
+    store = MemoryStore(db_path)
+    surfaces = [Path(p).expanduser() for p in args.surface] if args.surface \
+        else config.export_surfaces()
+    result = run_check(store._conn, profile=args.profile,
+                       surfaces=surfaces, canonical=config.canonical())
+    for cls, ids in result["violations"].items():
+        print(f"VIOLATION {cls}: {len(ids)}")
+        for i in ids:
+            print(f"  {i}")
+    for cls, ids in result["warnings"].items():
+        print(f"WARNING {cls}: {len(ids)}")
+        for i in ids:
+            print(f"  {i}")
+    print(f"propagation: {result['stale_claims_checked']} stale claims checked "
+          f"across {result['surfaces_checked']} surface files, "
+          f"{len(result['propagation'])} hits")
+    for hit in result["propagation"]:
+        print(f"  PROPAGATION WARNING: {hit['memory_id']}: stale phrase "
+              f"{hit['phrase']!r} at {hit['path']}:{hit['line']}")
+    ok = check_ok(result, strict=args.strict)
+    print("CONFORMANT" if ok else "NOT CONFORMANT")
+    return 0 if ok else 1
+
+
 def build_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(prog="mb", description="MemoryBridge — cross-model memory server")
     sub = p.add_subparsers(dest="command", required=True)
@@ -669,6 +710,15 @@ def build_parser() -> argparse.ArgumentParser:
     cs.add_argument("--min", dest="min_memories", type=int, default=2, help="minimum memories required (default: 2)")
     cs.add_argument("--max", dest="max_memories", type=int, default=15, help="maximum memories to consolidate (default: 15)")
     cs.set_defaults(func=cmd_consolidate)
+
+    ck = sub.add_parser("check", help="computed conformance + correction-propagation check")
+    ck.add_argument("--profile", default=None, help="limit memory checks to one profile")
+    ck.add_argument("--surface", action="append", default=None,
+                    help="export/synced surface file or dir to grep (repeatable; "
+                         "default: config export_surfaces or data_dir/exports)")
+    ck.add_argument("--strict", action="store_true",
+                    help="propagation hits fail the check")
+    ck.set_defaults(func=cmd_check)
 
     return p
 
