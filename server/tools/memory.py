@@ -176,7 +176,7 @@ def add_memory(
     profile: str = None,
     supersedes: list[str] = None,
     client_name: Optional[str] = None,
-    confidence: float = 1.0,
+    confidence: Optional[float] = None,
     expires_at: Optional[str] = None,
     status: str = "active",
     why_it_matters: Optional[str] = None,
@@ -204,7 +204,9 @@ def add_memory(
             the MEMORYBRIDGE_CLIENT_NAME env var set on this process (a
             durable per-instance default that doesn't depend on the caller
             remembering to pass this argument).
-        confidence: Confidence score between 0.0 and 1.0 (default 1.0)
+        confidence: Confidence score between 0.0 and 1.0. When omitted,
+            resolves from provenance: a directly stated (manual) fact
+            is 1.0; extracted/inferred facts resolve lower.
         expires_at: Optional ISO timestamp when this memory expires (TTL)
         status: Status indicator (default 'active')
         why_it_matters: Optional instruction on how the model should act on this

@@ -63,6 +63,7 @@ def test_server_tool_domain_modules_and_reexports():
             "traverse_memory_graph",
             "mine_memory_relations",
             "get_memory_provenance",
+            "confirm_memory_edge",
         ],
         server.tools.workspace: [
             "ws_status",

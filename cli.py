@@ -390,7 +390,7 @@ def cmd_edges(args: argparse.Namespace) -> int:
                 
     elif args.action == "add":
         try:
-            edge_id = store.add_edge(args.source_id, args.target_id, args.relation)
+            edge_id = store.add_edge(args.source_id, args.target_id, args.relation, why=args.why)
             print(f"Created edge {edge_id}: {args.source_id} --[{args.relation}]--> {args.target_id}")
         except Exception as e:
             print(f"Failed to add edge: {e}")
@@ -645,6 +645,7 @@ def build_parser() -> argparse.ArgumentParser:
     ea.add_argument("source_id", help="ID of the source memory")
     ea.add_argument("target_id", help="ID of the target memory")
     ea.add_argument("--relation", default="relates_to", help="relation type (default: relates_to)")
+    ea.add_argument("--why", required=True, help="reason this connection exists (required for asserted edges)")
     er = edg_sub.add_parser("rm", help="delete a graph edge")
     er.add_argument("edge_id", help="ID of the edge to delete")
     et = edg_sub.add_parser("traverse", help="multi-hop traversal starting from a memory")

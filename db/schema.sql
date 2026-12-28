@@ -51,6 +51,10 @@ CREATE TABLE IF NOT EXISTS memories (
     client_name    TEXT,
     -- 2026 Memory Engineering additions (v5.0)
     confidence     REAL NOT NULL DEFAULT 1.0,
+    -- Provenance tier: "firsthand" (directly stated), "secondhand"
+    -- (extracted/ingested), "inferred" (consolidated/derived). Default
+    -- confidence resolves from tier when the caller states none.
+    provenance_tier TEXT,
     expires_at     TEXT,
     status         TEXT NOT NULL DEFAULT 'active',
     -- v5.1: Belief injection — instruction on HOW the model should use this fact.
@@ -81,7 +85,16 @@ CREATE TABLE IF NOT EXISTS memory_edges (
     source_id    TEXT NOT NULL REFERENCES memories(id) ON DELETE CASCADE,
     target_id    TEXT NOT NULL REFERENCES memories(id) ON DELETE CASCADE,
     relation     TEXT NOT NULL,
-    created_at   TEXT NOT NULL
+    created_at   TEXT NOT NULL,
+    -- why: the stated reason this connection exists. Required for
+    -- asserted edges; machine paths generate a basis statement.
+    -- provenance: asserted | discovered | confirmed | supersession.
+    -- Discovered edges stay flagged until confirmed (confirmed_by/at).
+    -- NULL why/provenance = legacy row predating these columns.
+    why          TEXT,
+    provenance   TEXT,
+    confirmed_by TEXT,
+    confirmed_at TEXT
 );
 CREATE INDEX IF NOT EXISTS idx_edge_source ON memory_edges(source_id);
 CREATE INDEX IF NOT EXISTS idx_edge_target ON memory_edges(target_id);

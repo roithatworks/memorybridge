@@ -73,7 +73,7 @@ def test_v5_knowledge_graph_edges(tmp_path):
     m1 = store.add_memory("default", "Billing feature flag enabled", category="fact")
     m2 = store.add_memory("default", "Sarah approves billing refunds", category="procedural")
 
-    edge_id = store.add_edge(m1, m2, relation="depends_on")
+    edge_id = store.add_edge(m1, m2, relation="depends_on", why="asserted in test")
     assert edge_id.startswith("edge_")
 
     edges = store.get_edges(m1)
@@ -116,7 +116,7 @@ def test_server_graph_edge_tools(tmp_path, monkeypatch):
     add_fn = getattr(server.add_memory_edge, "fn", server.add_memory_edge)
     get_fn = getattr(server.get_memory_edges, "fn", server.get_memory_edges)
 
-    add_res = json.loads(add_fn(m1, m2, relation="relates_to"))
+    add_res = json.loads(add_fn(m1, m2, relation="relates_to", why="asserted in test"))
     assert add_res["status"] == "edge_created"
 
     get_res = json.loads(get_fn(m1))

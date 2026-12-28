@@ -127,7 +127,7 @@ def render():
                     with ac3:
                         if st.button("Add Edge", key=f"addedge_{mem['id']}"):
                             if tgt:
-                                store.add_edge(mem["id"], tgt, rel)
+                                store.add_edge(mem["id"], tgt, rel, why="Asserted manually in the memory browser UI.")
                                 st.rerun()
             with col_del:
                 # Two-click confirmation + audit log. delete_memory is a hard
