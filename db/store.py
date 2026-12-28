@@ -456,6 +456,9 @@ class MemoryStore:
                    supersedes: list[str] | None = None,
                    source: str | None = None,
                    client_name: str | None = None,
+                   writer: str | None = None,
+                   stale_phrases: list[str] | None = None,
+                   bypass_merge: bool = False,
                    confidence: float | None = None,
                    provenance_tier: str | None = None,
                    expires_at: str | None = None,
@@ -487,6 +490,15 @@ class MemoryStore:
         *client_name* — self-reported caller label (e.g. "hermes"), already
         sanitized by the caller (server.py's add_memory/add_memories tools).
         Unverified, unlike *source* — a caller can claim to be anything.
+
+        *writer* — verified writer identity derived by the server process
+        from the transport/credential (stdio env, HTTP token binding),
+        never from a caller parameter. Stored beside the unverified
+        *client_name* claim so the two can never be conflated.
+
+        *stale_phrases* — explicit superseded phrasings to record for the
+        propagation check when *supersedes* replaces old facts. Defaults
+        to each replaced memory's full content.
 
         *why_it_matters* — optional instruction on HOW the model should act on
         this fact (v5.1 belief injection). Stored alongside the fact but not
@@ -542,7 +554,7 @@ class MemoryStore:
         # but before INSERT so we can redirect to UPDATE.
         # Superseding memories explicitly replace facts, so bypass fuzzy merge.
         merged_id = None
-        if not supersedes:
+        if not supersedes and not bypass_merge:
             merged_id = self._maybe_merge(profile, content, enriched_tags or [])
         if merged_id:
             self._embedding_cache.invalidate(profile)
@@ -557,18 +569,21 @@ class MemoryStore:
                 self._conn.execute(
                     """INSERT INTO memories
                        (id,profile,content,content_hash,category,importance,
-                        created_at,last_accessed,tags,project_id,token_count,source,client_name,
+                        created_at,last_accessed,tags,project_id,token_count,source,client_name,writer,
                         confidence,expires_at,status,
                         why_it_matters,origin_type,origin_file,valid_from,valid_until,provenance_tier)
-                       VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+                       VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
                     (mid, profile, content, h, category, importance,
-                     now, now, json.dumps(enriched_tags or []), project_id, tc, source, client_name,
+                     now, now, json.dumps(enriched_tags or []), project_id, tc, source, client_name, writer,
                      float(confidence), expires_at, status,
                      why_it_matters, origin_type, origin_file, v_from, v_until, provenance_tier)
                 )
                 # Supersession: invalidate the facts this one replaces, in the
                 # same transaction so the swap is atomic (#temporal).
                 for old_id in (supersedes or []):
+                    old_row = self._conn.execute(
+                        "SELECT content FROM memories WHERE id=? AND profile=? AND archived=0",
+                        (old_id, profile)).fetchone()
                     cur = self._conn.execute(
                         "UPDATE memories SET valid_until=?, superseded_by=?, "
                         "archived=1, archived_at=?, archive_reason=? "
@@ -585,6 +600,18 @@ class MemoryStore:
                              f"Memory {mid} was written superseding {old_id}; "
                              "the replaced fact is archived as history."),
                         )
+                        # Record superseded phrasings so `mb check` can grep
+                        # restating surfaces for stale claims (propagation).
+                        phrases = stale_phrases or (
+                            [old_row["content"]] if old_row else [])
+                        for phrase in phrases:
+                            if phrase and phrase.strip():
+                                self._conn.execute(
+                                    "INSERT INTO stale_claims "
+                                    "(id, memory_id, superseded_by, profile, phrase, created_at) "
+                                    "VALUES (?,?,?,?,?,?)",
+                                    (f"stale_{uuid.uuid4().hex[:12]}", old_id, mid,
+                                     profile, phrase.strip(), now))
                 # FTS sync handled by memories_ai trigger (issue #3)
                 self._conn.commit()
             self._embedding_cache.invalidate(profile)
@@ -712,7 +739,10 @@ class MemoryStore:
                      project_id: str = None,
                      confidence: float | None = None,
                      origin_type: str | None = None,
-                     provenance_tier: str | None = None) -> int:
+                     provenance_tier: str | None = None,
+                     writer: str | None = None,
+                     client_name: str | None = None,
+                     source: str | None = None) -> int:
         """Batch insert. Returns count of actually inserted rows.
 
         Guardrail-rejected (document-shaped) facts are skipped, not fatal, and
@@ -725,11 +755,73 @@ class MemoryStore:
                 if self.add_memory(profile, fact, category=category,
                                    importance=importance, project_id=project_id,
                                    confidence=confidence, origin_type=origin_type,
-                                   provenance_tier=provenance_tier):
+                                   provenance_tier=provenance_tier, writer=writer,
+                                   client_name=client_name, source=source):
                     added += 1
             except GuardrailRejection as e:
                 self.last_rejected.append((fact, e.reason))
         return added
+
+    def import_memory(self, profile: str, content: str, *,
+                      origin_file: str, valid_from: str | None = None,
+                      category: str = "fact", importance: str = "medium",
+                      writer: str | None = None,
+                      stale_phrases: list[str] | None = None) -> str | None:
+        """Import one fact from another store under the one-keeper contract.
+
+        Fact identity across stores is (profile, origin_file): the source
+        document a fact came from. Conflict rule: newer valid_from wins,
+        the loser is superseded (archived with superseded_by set), never
+        silently overwritten and never left as a second live version.
+        An incoming older/equal version is still recorded, archived and
+        pointing at the winner, so the edit history survives. Returns the
+        imported memory's id, or None for an exact duplicate.
+        """
+        existing = self._conn.execute(
+            "SELECT id, content, valid_from FROM memories "
+            "WHERE profile=? AND origin_file=? AND archived=0 AND status='active' "
+            "ORDER BY valid_from DESC LIMIT 1",
+            (profile, origin_file)).fetchone()
+        incoming_from = valid_from or datetime.now().isoformat()
+        if existing is None:
+            return self.add_memory(
+                profile, content, category=category, importance=importance,
+                origin_type="document", origin_file=origin_file,
+                valid_from=incoming_from, writer=writer,
+                stale_phrases=stale_phrases)
+        if _content_hash(content) == _content_hash(existing["content"]):
+            return None
+        existing_from = existing["valid_from"] or ""
+        if incoming_from > existing_from:
+            # Incoming wins: supersede the live version atomically.
+            return self.add_memory(
+                profile, content, category=category, importance=importance,
+                origin_type="document", origin_file=origin_file,
+                valid_from=incoming_from, writer=writer,
+                supersedes=[existing["id"]], stale_phrases=stale_phrases)
+        # Existing wins: record the incoming edit as superseded history.
+        mid = self.add_memory(
+            profile, content, category=category, importance=importance,
+            origin_type="document", origin_file=origin_file,
+            valid_from=incoming_from, writer=writer, status="superseded",
+            bypass_merge=True)
+        if mid:
+            now = datetime.now().isoformat()
+            with self._conn.transaction():
+                self._conn.execute(
+                    "UPDATE memories SET valid_until=?, superseded_by=?, "
+                    "archived=1, archived_at=?, archive_reason=? WHERE id=?",
+                    (existing_from or now, existing["id"], now,
+                     f"import conflict: older valid_from than {existing['id']}", mid))
+                self._conn.execute(
+                    "INSERT OR IGNORE INTO memory_edges "
+                    "(id, source_id, target_id, relation, created_at, why, provenance) "
+                    "VALUES (?, ?, ?, 'supersedes', ?, ?, 'supersession')",
+                    (f"edge_{uuid.uuid4().hex[:12]}", existing["id"], mid, now,
+                     "One-keeper import conflict: existing version has newer "
+                     "valid_from, so the imported edit is archived as history."))
+                self._conn.commit()
+        return mid
 
     def edit_memory(self, profile: str, memory_id: str, **kwargs) -> bool:
         """Edit an existing memory in place. Only provided keyword fields are updated.
@@ -1528,6 +1620,12 @@ class MemoryStore:
                 self._conn.execute("ALTER TABLE memories ADD COLUMN edit_history TEXT NOT NULL DEFAULT '[]'")
             if "provenance_tier" not in cols:
                 self._conn.execute("ALTER TABLE memories ADD COLUMN provenance_tier TEXT")
+            if "writer" not in cols:
+                self._conn.execute("ALTER TABLE memories ADD COLUMN writer TEXT")
+            self._conn.execute(
+                "CREATE TABLE IF NOT EXISTS stale_claims ("
+                "id TEXT PRIMARY KEY, memory_id TEXT NOT NULL, superseded_by TEXT, "
+                "profile TEXT NOT NULL, phrase TEXT NOT NULL, created_at TEXT NOT NULL)")
             # Edge reason/provenance columns for DBs created before they
             # existed. Legacy rows keep why/provenance NULL: unknown basis,
             # never silently upgraded to asserted.

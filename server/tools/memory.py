@@ -244,6 +244,7 @@ def add_memory(
                                      tags=tags, project_id=project_id,
                                      supersedes=supersedes, source=_srv._caller_model(),
                                      client_name=_srv._resolve_client_name(client_name),
+                                     writer=_srv._writer_identity(),
                                      confidence=confidence, expires_at=expires_at, status=status,
                                      why_it_matters=why_it_matters,
                                      origin_type="manual",
@@ -336,6 +337,7 @@ def add_memories(
                                          category=category, importance=importance,
                                          project_id=project, source=_srv._caller_model(),
                                          client_name=_srv._resolve_client_name(client_name),
+                                         writer=_srv._writer_identity(),
                                          origin_type="manual")
         except GuardrailRejection as e:
             rejected.append({
@@ -612,6 +614,7 @@ def consolidate_session(
                 importance="high",
                 project_id=project_id,
                 source=_srv._caller_model(),
+                writer=_srv._writer_identity(),
                 confidence=0.9
             )
             if mid:

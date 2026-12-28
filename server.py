@@ -77,6 +77,9 @@ _current_profile       = DEFAULT_PROFILE
 # memory — candidates are routed to the review queue instead. See #37.
 _REMOTE_MODE           = False
 _BOUND_PROFILE: ContextVar[Optional[str]] = ContextVar("bound_profile", default=None)
+# Verified writer identity for the current HTTP request, set by the auth
+# middleware from the matched credential. Never caller-supplied.
+_WRITER_IDENTITY: ContextVar[Optional[str]] = ContextVar("writer_identity", default=None)
 
 
 def _active_profile() -> str:
@@ -118,6 +121,24 @@ def _resolve_profile(profile: Optional[str] = None) -> str:
 def _caller_model() -> str:
     """Best-effort caller identity for analytics/provenance (#180)."""
     return "remote" if _REMOTE_MODE else "claude"
+
+
+def _writer_identity() -> str:
+    """Verified writer identity, derived from transport/credential only.
+
+    HTTP: set by the auth middleware from the matched token binding
+    ("http:<profile>:<token-fingerprint>"). Stdio: the operator who
+    configured the MCP server names this process via MEMORYBRIDGE_WRITER
+    in its environment; the caller cannot set it per-request. The
+    caller-claimed client_name stays a separate unverified field.
+    """
+    bound = _WRITER_IDENTITY.get()
+    if bound:
+        return bound
+    if _REMOTE_MODE:
+        return "http:unattributed"
+    name = _sanitize_client_name(os.environ.get("MEMORYBRIDGE_WRITER")) or "claude"
+    return f"stdio:{name}"
 
 
 def _sanitize_client_name(client_name: Optional[str]) -> Optional[str]:

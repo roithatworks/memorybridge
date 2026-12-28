@@ -49,6 +49,14 @@ CREATE TABLE IF NOT EXISTS memories (
     -- a future second local agent) but not a substitute for real per-client
     -- auth. Sanitized (lowercase, [a-z0-9_-], <=32 chars) on write.
     client_name    TEXT,
+    -- Verified writer identity, derived from the transport/credential by
+    -- the server process, never from a caller parameter: "stdio:<name>"
+    -- for local stdio (name from the operator-set MEMORYBRIDGE_WRITER env,
+    -- default "claude"), "http:<profile>:<token-fingerprint>" for the HTTP
+    -- bridge (fingerprint is a hash prefix, never the token), "cli:<...>"
+    -- for local CLI/ingestion. Distinct from client_name, which stays the
+    -- caller's unverified claim. NULL for pre-column/internal rows.
+    writer         TEXT,
     -- 2026 Memory Engineering additions (v5.0)
     confidence     REAL NOT NULL DEFAULT 1.0,
     -- Provenance tier: "firsthand" (directly stated), "secondhand"
@@ -96,6 +104,19 @@ CREATE TABLE IF NOT EXISTS memory_edges (
     confirmed_by TEXT,
     confirmed_at TEXT
 );
+-- Superseded phrasings recorded when a memory is superseded, so
+-- `mb check` can grep restating surfaces (exports, synced copies) for
+-- stale claims that failed to propagate. One row per phrase.
+CREATE TABLE IF NOT EXISTS stale_claims (
+    id            TEXT PRIMARY KEY,
+    memory_id     TEXT NOT NULL,
+    superseded_by TEXT,
+    profile       TEXT NOT NULL,
+    phrase        TEXT NOT NULL,
+    created_at    TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_stale_claims_profile ON stale_claims(profile);
+
 CREATE INDEX IF NOT EXISTS idx_edge_source ON memory_edges(source_id);
 CREATE INDEX IF NOT EXISTS idx_edge_target ON memory_edges(target_id);
 CREATE UNIQUE INDEX IF NOT EXISTS idx_edge_unique ON memory_edges(source_id, target_id, relation);

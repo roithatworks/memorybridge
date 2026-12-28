@@ -4,6 +4,7 @@ import os
 import re
 import sys
 import time
+import hashlib
 import secrets
 import threading
 from typing import Optional
@@ -258,9 +259,16 @@ class _RateLimitAuthMiddleware:
                     scope["raw_path"] = new_path.encode("utf-8")
 
         token_reset = _srv._BOUND_PROFILE.set(bound_prof)
+        # Verified writer identity from the matched credential: bound
+        # profile (or primary) plus a token fingerprint. The token itself
+        # is never stored. Caller parameters cannot influence this.
+        fingerprint = hashlib.sha256((matched_tok or "").encode()).hexdigest()[:8]
+        writer_reset = _srv._WRITER_IDENTITY.set(
+            f"http:{bound_prof or 'primary'}:{fingerprint}")
         try:
             await self.app(scope, receive, send)
         finally:
+            _srv._WRITER_IDENTITY.reset(writer_reset)
             _srv._BOUND_PROFILE.reset(token_reset)
 
 
