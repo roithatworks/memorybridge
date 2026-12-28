@@ -348,6 +348,7 @@ from server.tools.graph import (  # noqa: E402,F401
     traverse_memory_graph,
     mine_memory_relations,
     get_memory_provenance,
+    confirm_memory_edge,
 )
 from server.tools.workspace import (  # noqa: E402,F401
     ws_status,

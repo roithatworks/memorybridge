@@ -68,9 +68,9 @@ def test_traverse_graph_multi_hop_decay_and_cycles(clean_store):
     mC = clean_store.add_memory("default", "Memory Node Gamma", category="fact")
 
     # Directed Graph: A --[relates_to]--> B --[depends_on]--> C --[relates_to]--> A (cycle)
-    clean_store.add_edge(mA, mB, "relates_to")
-    clean_store.add_edge(mB, mC, "depends_on")
-    clean_store.add_edge(mC, mA, "relates_to")
+    clean_store.add_edge(mA, mB, "relates_to", why="asserted in test")
+    clean_store.add_edge(mB, mC, "depends_on", why="asserted in test")
+    clean_store.add_edge(mC, mA, "relates_to", why="asserted in test")
 
     # Traverse starting from A up to 2 hops (directed)
     nodes = clean_store.traverse_graph([mA], profile="default", max_hops=2, max_nodes=10, directed=True)
@@ -100,8 +100,8 @@ def test_expand_related_multi_hop(clean_store):
     mB = clean_store.add_memory("default", "1st hop dependency", category="fact")
     mC = clean_store.add_memory("default", "2nd hop dependency", category="fact")
 
-    clean_store.add_edge(mA, mB, "relates_to")
-    clean_store.add_edge(mB, mC, "depends_on")
+    clean_store.add_edge(mA, mB, "relates_to", why="asserted in test")
+    clean_store.add_edge(mB, mC, "depends_on", why="asserted in test")
 
     row_a = clean_store._row_to_dict(
         clean_store._conn.execute("SELECT * FROM memories WHERE id=?", (mA,)).fetchone()
@@ -122,11 +122,11 @@ def test_add_edge_guards_and_idempotency(clean_store):
 
     # Self-loop rejection
     with pytest.raises(ValueError, match="Cannot create an edge from a memory to itself"):
-        clean_store.add_edge(mA, mA, "relates_to")
+        clean_store.add_edge(mA, mA, "relates_to", why="asserted in test")
 
     # Idempotent insert
-    e1 = clean_store.add_edge(mA, mB, "relates_to")
-    e2 = clean_store.add_edge(mA, mB, "relates_to")
+    e1 = clean_store.add_edge(mA, mB, "relates_to", why="asserted in test")
+    e2 = clean_store.add_edge(mA, mB, "relates_to", why="asserted in test")
     assert e1 == e2
 
     # Database only has 1 row
@@ -185,7 +185,7 @@ def test_server_traverse_memory_graph_tool(clean_store, monkeypatch):
 
     mA = clean_store.add_memory("default", "Deployment Root", category="fact")
     mB = clean_store.add_memory("default", "Cloudflare Subsystem", category="fact")
-    clean_store.add_edge(mA, mB, "relates_to")
+    clean_store.add_edge(mA, mB, "relates_to", why="asserted in test")
 
     fn = getattr(server.traverse_memory_graph, "fn", server.traverse_memory_graph)
     res_raw = fn(mA, max_hops=2, profile="default")
@@ -203,7 +203,7 @@ def test_cli_edges_traverse_and_auto_link(clean_store, monkeypatch, capsys):
     """CLI subcommands 'edges traverse' and 'edges auto-link' run cleanly."""
     mA = clean_store.add_memory("default", "CLI Source Node", category="fact")
     mB = clean_store.add_memory("default", "CLI Target Node", category="fact")
-    clean_store.add_edge(mA, mB, "relates_to")
+    clean_store.add_edge(mA, mB, "relates_to", why="asserted in test")
 
     # Mock data_dir and MemoryStore
     import config
@@ -232,9 +232,9 @@ def test_traverse_graph_undirected_cycle(clean_store):
     mB = clean_store.add_memory("default", "Undirected Node B", category="fact")
     mC = clean_store.add_memory("default", "Undirected Node C", category="fact")
 
-    clean_store.add_edge(mA, mB, "relates_to")
-    clean_store.add_edge(mB, mC, "relates_to")
-    clean_store.add_edge(mC, mB, "relates_to")  # Bidirectional edge / cycle
+    clean_store.add_edge(mA, mB, "relates_to", why="asserted in test")
+    clean_store.add_edge(mB, mC, "relates_to", why="asserted in test")
+    clean_store.add_edge(mC, mB, "relates_to", why="asserted in test")  # Bidirectional edge / cycle
 
     nodes = clean_store.traverse_graph([mA], profile="default", max_hops=2, directed=False)
     node_ids = [n["id"] for n in nodes]
@@ -247,7 +247,7 @@ def test_get_edges_archived_filtering(clean_store):
     """get_edges filters archived memories for non-supersedes relations unless include_archived=True."""
     mA = clean_store.add_memory("default", "Active Node A", category="fact")
     mB = clean_store.add_memory("default", "Active Node B", category="fact")
-    clean_store.add_edge(mA, mB, "relates_to")
+    clean_store.add_edge(mA, mB, "relates_to", why="asserted in test")
 
     # Manually archive mB
     clean_store._conn.execute("UPDATE memories SET archived=1 WHERE id=?", (mB,))

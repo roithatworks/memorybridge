@@ -166,8 +166,8 @@ def test_traverse_graph_with_as_of(tmp_path: Path):
     id2 = store.add_memory("default", "Legacy Token Service", category="fact")
     id3 = store.add_memory("default", "OAuth2 Modern Gateway", category="fact")
 
-    edge1 = store.add_edge(id1, id2, relation="depends_on")
-    edge2 = store.add_edge(id1, id3, relation="implements")
+    edge1 = store.add_edge(id1, id2, relation="depends_on", why="asserted in test")
+    edge2 = store.add_edge(id1, id3, relation="implements", why="asserted in test")
 
     # Stamp timestamps: id1, id2, edge1 exist at t1. id3 and edge2 added at t2.
     store._conn.execute("UPDATE memories SET created_at=?, valid_from=? WHERE id IN (?, ?)", (t1, t1, id1, id2))

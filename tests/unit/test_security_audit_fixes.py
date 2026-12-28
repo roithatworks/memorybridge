@@ -238,7 +238,7 @@ def test_graph_edge_expansion(clean_store):
     mid_b = clean_store.add_memory("default", "Beta Implementation Details", category="fact")
 
     # Add a knowledge graph edge: Alpha -> relates_to -> Beta
-    clean_store.add_edge(mid_a, mid_b, "relates_to")
+    clean_store.add_edge(mid_a, mid_b, "relates_to", why="asserted in test")
 
     # Query with seed matching only Alpha
     row_a = get_mem(clean_store, mid_a)

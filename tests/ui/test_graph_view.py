@@ -70,8 +70,8 @@ def test_get_graph_edges_and_filtering(tmp_path: Path):
     id3 = store.add_memory("default", "Memory 3")
     assert id1 and id2 and id3
 
-    store.add_edge(id1, id2, "depends_on")
-    store.add_edge(id2, id3, "relates_to")
+    store.add_edge(id1, id2, "depends_on", why="asserted in test")
+    store.add_edge(id2, id3, "relates_to", why="asserted in test")
 
     edges = get_graph_edges(store, profile="default")
     assert len(edges) == 2
@@ -91,8 +91,8 @@ def test_traverse_neighborhood(tmp_path: Path):
     id3 = store.add_memory("default", "Web frontend")
     assert id1 and id2 and id3
 
-    store.add_edge(id2, id1, "depends_on")
-    store.add_edge(id3, id2, "depends_on")
+    store.add_edge(id2, id1, "depends_on", why="asserted in test")
+    store.add_edge(id3, id2, "depends_on", why="asserted in test")
 
     # 1 hop from id2 should discover id1 and id3 (bidirectional)
     nodes, edges = traverse_neighborhood(store, root_id=id2, profile="default", max_hops=1)
@@ -119,7 +119,7 @@ def test_traverse_neighborhood_with_as_of(tmp_path: Path):
     id2 = store.add_memory("default", "Modern service")
     assert id1 and id2
 
-    store.add_edge(id2, id1, "depends_on")
+    store.add_edge(id2, id1, "depends_on", why="asserted in test")
 
     # Manually backdate created_at of id1 and edge to past
     past_iso = "2026-01-01T00:00:00Z"

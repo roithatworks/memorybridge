@@ -383,7 +383,8 @@ def render():
             if st.form_submit_button("Create Edge"):
                 if src_input and tgt_input and rel_choice:
                     try:
-                        eid = store.add_edge(src_input.strip(), tgt_input.strip(), rel_choice.strip())
+                        eid = store.add_edge(src_input.strip(), tgt_input.strip(), rel_choice.strip(),
+                                             why="Asserted manually in the graph UI.")
                         st.success(f"Edge `{eid}` created successfully!")
                         st.rerun()
                     except Exception as ex:

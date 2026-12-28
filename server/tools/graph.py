@@ -12,7 +12,8 @@ mcp = _srv.mcp
 def add_memory_edge(
     source_id: str,
     target_id: str,
-    relation: str = "relates_to"
+    relation: str = "relates_to",
+    why: str = ""
 ) -> str:
     """
     Create a directed knowledge graph edge between two memories.
@@ -21,17 +22,21 @@ def add_memory_edge(
         source_id: Origin memory ID
         target_id: Target memory ID
         relation: Relation tag (e.g. 'supersedes', 'depends_on', 'relates_to', 'part_of')
+        why: Required. The reason this connection exists. An asserted edge
+            without a stated reason is rejected.
     Returns:
         JSON confirmation with new edge ID
     """
     try:
-        edge_id = _srv._store.add_edge(source_id, target_id, relation=relation)
+        edge_id = _srv._store.add_edge(source_id, target_id, relation=relation, why=why)
         return json.dumps({
             "status": "edge_created",
             "edge_id": edge_id,
             "source_id": source_id,
             "target_id": target_id,
             "relation": relation,
+            "why": why,
+            "provenance": "asserted",
         }, indent=2)
     except Exception as e:
         return json.dumps({"error": str(e)})
@@ -111,6 +116,8 @@ def traverse_memory_graph(
             "hop_distance": n.get("hop_distance", 1),
             "graph_score": n.get("graph_score", 1.0),
             "edge_relation": n.get("edge_relation", "relates_to"),
+            "edge_why": n.get("edge_why"),
+            "edge_provenance": n.get("edge_provenance"),
             "traversal_path": n.get("traversal_path", []),
             "connected_from": n.get("connected_from", "")
         })
@@ -177,3 +184,31 @@ def get_memory_provenance(
     if provenance is None:
         return json.dumps({"error": f"Memory '{memory_id}' not found"})
     return json.dumps(provenance, indent=2)
+
+
+@mcp.tool()
+def confirm_memory_edge(
+    edge_id: str,
+    confirmed_by: Optional[str] = None,
+    why: Optional[str] = None
+) -> str:
+    """
+    Confirm a machine-discovered graph edge, promoting it from
+    'discovered' (flagged, second-hand) to 'confirmed'.
+
+    Args:
+        edge_id: Edge ID from get_memory_edges / traverse_memory_graph
+        confirmed_by: Who is confirming (recorded with a timestamp)
+        why: Optional human reason replacing the machine-generated basis
+    Returns:
+        JSON confirmation, or error if the edge is missing or not confirmable
+    """
+    ok = _srv._store.confirm_edge(edge_id, confirmed_by=confirmed_by, why=why)
+    if not ok:
+        return json.dumps({"error": f"Edge '{edge_id}' not found or not in a confirmable state"})
+    return json.dumps({
+        "status": "edge_confirmed",
+        "edge_id": edge_id,
+        "provenance": "confirmed",
+        "confirmed_by": confirmed_by,
+    }, indent=2)

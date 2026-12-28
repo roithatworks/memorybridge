@@ -59,7 +59,7 @@ def test_claude_session_lifecycle_simulation(memory_env):
     
     # 4. Claude links this procedural rule to the main project entity memory
     proj_mem_id = memory_env.add_memory("default", "Billing Application Core Service", category="fact", project_id="billing-app")
-    edge_json = _call_tool(server.add_memory_edge, source_id=proc_id, target_id=proj_mem_id, relation="procedural_rule_for")
+    edge_json = _call_tool(server.add_memory_edge, source_id=proc_id, target_id=proj_mem_id, relation="procedural_rule_for", why="asserted in test")
     edge_res = json.loads(edge_json)
     assert edge_res["status"] == "edge_created"
 

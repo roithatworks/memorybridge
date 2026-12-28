@@ -43,6 +43,45 @@ class DuplicateContentError(ValueError):
 
 
 SCHEMA_SQL = Path(__file__).parent / "schema.sql"
+
+# Edge provenance: how a graph edge came to exist. 'asserted' edges are
+# stated by a caller and must carry a why; 'discovered' edges are
+# machine-mined (relation mining, entity/semantic auto-linking) and stay
+# flagged second-hand until a caller confirms them; 'confirmed' edges were
+# discovered and later promoted by confirm_edge; 'supersession' edges are
+# written by the supersession path itself, with the basis generated.
+EDGE_PROVENANCE = ("asserted", "discovered", "confirmed", "supersession")
+
+# Memory provenance tiers and the confidence each resolves to when the
+# caller does not state one explicitly. Certainty is earned by origin:
+# a directly stated fact is 1.0, an extracted/ingested fact stays below
+# the 0.85 auto-accept threshold, an inferred fact is lowest.
+PROVENANCE_TIERS = ("firsthand", "secondhand", "inferred")
+_TIER_CONFIDENCE = {"firsthand": 1.0, "secondhand": 0.8, "inferred": 0.6}
+_ORIGIN_TIER = {
+    "manual": "firsthand",
+    "conversation": "secondhand",
+    "document": "secondhand",
+    "ingestion": "secondhand",
+    "extracted": "secondhand",
+    "consolidation": "inferred",
+    "inferred": "inferred",
+}
+
+
+def resolve_confidence(confidence: float | None, origin_type: str | None,
+                       provenance_tier: str | None = None) -> tuple[float, str]:
+    """Resolve (confidence, provenance_tier) for a memory write.
+
+    An explicit confidence always wins. Otherwise confidence follows the
+    provenance tier, which follows origin_type; an unknown/absent origin
+    is a direct firsthand write (the historical default)."""
+    tier = provenance_tier or _ORIGIN_TIER.get((origin_type or "").strip().lower(), "firsthand")
+    if tier not in PROVENANCE_TIERS:
+        raise ValueError(f"provenance_tier must be one of {PROVENANCE_TIERS}, got {tier!r}")
+    if confidence is not None:
+        return float(confidence), tier
+    return _TIER_CONFIDENCE[tier], tier
 MAX_EXACT_SEMANTIC_THRESHOLD = 1000  # Max vectors to score without SQL candidate pre-filtering
 
 
@@ -417,7 +456,8 @@ class MemoryStore:
                    supersedes: list[str] | None = None,
                    source: str | None = None,
                    client_name: str | None = None,
-                   confidence: float = 1.0,
+                   confidence: float | None = None,
+                   provenance_tier: str | None = None,
                    expires_at: str | None = None,
                    status: str = "active",
                    why_it_matters: str | None = None,
@@ -457,7 +497,17 @@ class MemoryStore:
 
         *origin_file* — source file path (e.g. "docs/ADR-003.md"). None for
         manual writes.
+
+        *confidence* — explicit score wins. When None, confidence resolves
+        from the provenance tier (see resolve_confidence): firsthand 1.0,
+        secondhand (extracted/ingested) 0.8, inferred 0.6. Certainty is
+        not the default for machine-extracted facts.
+
+        *provenance_tier* — "firsthand" | "secondhand" | "inferred".
+        Derived from origin_type when not given.
         """
+        confidence, provenance_tier = resolve_confidence(
+            confidence, origin_type, provenance_tier)
         if enforce_guardrail:
             ok, reason = guardrail_check(content)
             if not ok:
@@ -509,12 +559,12 @@ class MemoryStore:
                        (id,profile,content,content_hash,category,importance,
                         created_at,last_accessed,tags,project_id,token_count,source,client_name,
                         confidence,expires_at,status,
-                        why_it_matters,origin_type,origin_file,valid_from,valid_until)
-                       VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+                        why_it_matters,origin_type,origin_file,valid_from,valid_until,provenance_tier)
+                       VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
                     (mid, profile, content, h, category, importance,
                      now, now, json.dumps(enriched_tags or []), project_id, tc, source, client_name,
                      float(confidence), expires_at, status,
-                     why_it_matters, origin_type, origin_file, v_from, v_until)
+                     why_it_matters, origin_type, origin_file, v_from, v_until, provenance_tier)
                 )
                 # Supersession: invalidate the facts this one replaces, in the
                 # same transaction so the swap is atomic (#temporal).
@@ -528,9 +578,12 @@ class MemoryStore:
                     if cur.rowcount > 0:
                         edge_id = f"edge_{uuid.uuid4().hex[:12]}"
                         self._conn.execute(
-                            """INSERT OR IGNORE INTO memory_edges (id, source_id, target_id, relation, created_at)
-                               VALUES (?, ?, ?, 'supersedes', ?)""",
-                            (edge_id, mid, old_id, now),
+                            """INSERT OR IGNORE INTO memory_edges
+                               (id, source_id, target_id, relation, created_at, why, provenance)
+                               VALUES (?, ?, ?, 'supersedes', ?, ?, 'supersession')""",
+                            (edge_id, mid, old_id, now,
+                             f"Memory {mid} was written superseding {old_id}; "
+                             "the replaced fact is archived as history."),
                         )
                 # FTS sync handled by memories_ai trigger (issue #3)
                 self._conn.commit()
@@ -656,7 +709,10 @@ class MemoryStore:
 
     def add_memories(self, profile: str, facts: list[str], *,
                      category: str = "fact", importance: str = "medium",
-                     project_id: str = None) -> int:
+                     project_id: str = None,
+                     confidence: float | None = None,
+                     origin_type: str | None = None,
+                     provenance_tier: str | None = None) -> int:
         """Batch insert. Returns count of actually inserted rows.
 
         Guardrail-rejected (document-shaped) facts are skipped, not fatal, and
@@ -667,7 +723,9 @@ class MemoryStore:
         for fact in facts:
             try:
                 if self.add_memory(profile, fact, category=category,
-                                   importance=importance, project_id=project_id):
+                                   importance=importance, project_id=project_id,
+                                   confidence=confidence, origin_type=origin_type,
+                                   provenance_tier=provenance_tier):
                     added += 1
             except GuardrailRejection as e:
                 self.last_rejected.append((fact, e.reason))
@@ -1424,7 +1482,11 @@ class MemoryStore:
                 source_id    TEXT NOT NULL REFERENCES memories(id) ON DELETE CASCADE,
                 target_id    TEXT NOT NULL REFERENCES memories(id) ON DELETE CASCADE,
                 relation     TEXT NOT NULL,
-                created_at   TEXT NOT NULL
+                created_at   TEXT NOT NULL,
+                why          TEXT,
+                provenance   TEXT,
+                confirmed_by TEXT,
+                confirmed_at TEXT
             )""",
             "CREATE INDEX IF NOT EXISTS idx_edge_source ON memory_edges(source_id)",
             "CREATE INDEX IF NOT EXISTS idx_edge_target ON memory_edges(target_id)",
@@ -1464,6 +1526,15 @@ class MemoryStore:
                 self._conn.execute("ALTER TABLE memories ADD COLUMN origin_file TEXT")
             if "edit_history" not in cols:
                 self._conn.execute("ALTER TABLE memories ADD COLUMN edit_history TEXT NOT NULL DEFAULT '[]'")
+            if "provenance_tier" not in cols:
+                self._conn.execute("ALTER TABLE memories ADD COLUMN provenance_tier TEXT")
+            # Edge reason/provenance columns for DBs created before they
+            # existed. Legacy rows keep why/provenance NULL: unknown basis,
+            # never silently upgraded to asserted.
+            edge_cols = {r["name"] for r in self._conn.execute("PRAGMA table_info(memory_edges)").fetchall()}
+            for col in ("why", "provenance", "confirmed_by", "confirmed_at"):
+                if edge_cols and col not in edge_cols:
+                    self._conn.execute(f"ALTER TABLE memory_edges ADD COLUMN {col} TEXT")
             pruner_log_cols = {r["name"] for r in self._conn.execute("PRAGMA table_info(pruner_log)").fetchall()}
             if pruner_log_cols and "content" not in pruner_log_cols:
                 self._conn.execute("ALTER TABLE pruner_log ADD COLUMN content TEXT")
@@ -2154,7 +2225,7 @@ class MemoryStore:
             placeholders = ",".join("?" for _ in frontier_list)
             try:
                 edge_params: list[Any] = []
-                edge_sql = "SELECT source_id, target_id, relation FROM memory_edges WHERE "
+                edge_sql = "SELECT source_id, target_id, relation, why, provenance FROM memory_edges WHERE "
                 if directed:
                     edge_sql += f"source_id IN ({placeholders})"
                     edge_params.extend(frontier_list)
@@ -2172,7 +2243,7 @@ class MemoryStore:
                 break
 
             next_frontier = set()
-            edge_meta: dict[str, tuple[str, str]] = {}  # neighbor_id -> (relation, from_node)
+            edge_meta: dict[str, tuple] = {}  # neighbor_id -> (relation, from_node, why, provenance)
 
             for er in edge_rows:
                 src = er["source_id"]
@@ -2190,7 +2261,7 @@ class MemoryStore:
 
                 if neighbor not in next_frontier:
                     next_frontier.add(neighbor)
-                    edge_meta[neighbor] = (rel, from_node)
+                    edge_meta[neighbor] = (rel, from_node, er["why"], er["provenance"])
                     paths[neighbor] = paths.get(from_node, [from_node]) + [rel, neighbor]
 
             if not next_frontier:
@@ -2225,8 +2296,11 @@ class MemoryStore:
             for nid in nf_list:
                 if nid in mem_by_id:
                     mem = mem_by_id[nid]
-                    rel, from_node = edge_meta.get(nid, ("relates_to", ""))
+                    rel, from_node, edge_why, edge_prov = edge_meta.get(
+                        nid, ("relates_to", "", None, None))
                     mem["related"] = True
+                    mem["edge_why"] = edge_why
+                    mem["edge_provenance"] = edge_prov
                     mem["hop_distance"] = hop
                     mem["graph_score"] = hop_score
                     mem["edge_relation"] = rel
@@ -2325,28 +2399,77 @@ class MemoryStore:
     # Graph Memory Edges
     # -------------------------------------------------------------------------
 
-    def add_edge(self, source_id: str, target_id: str, relation: str = "relates_to") -> str:
-        """Create a directed relation edge between two memories."""
+    def add_edge(self, source_id: str, target_id: str, relation: str = "relates_to",
+                 why: str | None = None, provenance: str = "asserted") -> str:
+        """Create a directed relation edge between two memories.
+
+        Asserted (manually stated) edges require a non-empty *why*: a
+        connection nobody can justify does not enter the graph. Machine
+        paths pass provenance='discovered' or 'supersession' with a
+        generated why stating the basis; a discovered edge stays flagged
+        until confirm_edge promotes it. Re-asserting an existing
+        discovered/legacy edge with a why upgrades it to asserted.
+        """
         if source_id == target_id:
             raise ValueError("Cannot create an edge from a memory to itself")
-        # Idempotency check: return existing edge if already present
+        if provenance not in EDGE_PROVENANCE:
+            raise ValueError(f"provenance must be one of {EDGE_PROVENANCE}, got {provenance!r}")
+        why = (why or "").strip() or None
+        if provenance in ("asserted", "confirmed") and not why:
+            raise ValueError(
+                "asserted edges require a why: state the reason this "
+                "connection exists")
+        if not why:
+            why = f"Machine-generated {relation} edge ({provenance}); basis not recorded."
         existing = self._conn.execute(
-            "SELECT id FROM memory_edges WHERE source_id=? AND target_id=? AND relation=?",
+            "SELECT id, provenance FROM memory_edges WHERE source_id=? AND target_id=? AND relation=?",
             (source_id, target_id, relation)
         ).fetchone()
         if existing:
+            if provenance == "asserted" and existing["provenance"] in (None, "discovered"):
+                with self._conn.transaction():
+                    self._conn.execute(
+                        "UPDATE memory_edges SET why=?, provenance='asserted' WHERE id=?",
+                        (why, existing["id"]))
+                    self._conn.commit()
             return existing["id"]
 
         edge_id = f"edge_{uuid.uuid4().hex[:12]}"
         now = datetime.now().isoformat()
         with self._conn.transaction():
             self._conn.execute(
-                """INSERT OR IGNORE INTO memory_edges (id, source_id, target_id, relation, created_at)
-                   VALUES (?, ?, ?, ?, ?)""",
-                (edge_id, source_id, target_id, relation, now)
+                """INSERT OR IGNORE INTO memory_edges
+                   (id, source_id, target_id, relation, created_at, why, provenance)
+                   VALUES (?, ?, ?, ?, ?, ?, ?)""",
+                (edge_id, source_id, target_id, relation, now, why, provenance)
             )
             self._conn.commit()
         return edge_id
+
+    def confirm_edge(self, edge_id: str, confirmed_by: str | None = None,
+                     why: str | None = None) -> bool:
+        """Promote a discovered (or legacy unprovenanced) edge to confirmed.
+
+        Records who confirmed and when; a supplied why replaces the
+        machine-generated basis. Returns False if the edge does not exist
+        or is not in a confirmable state (already asserted/confirmed/
+        supersession edges need no confirmation)."""
+        now = datetime.now().isoformat()
+        with self._conn.transaction():
+            if why and why.strip():
+                cur = self._conn.execute(
+                    """UPDATE memory_edges
+                       SET provenance='confirmed', confirmed_by=?, confirmed_at=?, why=?
+                       WHERE id=? AND (provenance='discovered' OR provenance IS NULL)""",
+                    (confirmed_by, now, why.strip(), edge_id))
+            else:
+                cur = self._conn.execute(
+                    """UPDATE memory_edges
+                       SET provenance='confirmed', confirmed_by=?, confirmed_at=?
+                       WHERE id=? AND (provenance='discovered' OR provenance IS NULL)""",
+                    (confirmed_by, now, edge_id))
+            self._conn.commit()
+        return cur.rowcount > 0
 
     def get_edges(self, memory_id: str, include_archived: bool = False) -> list[dict]:
         """Get graph edges connected to a memory (outgoing and incoming)."""
@@ -2419,9 +2542,11 @@ class MemoryStore:
                     if not existing:
                         edge_id = f"edge_{uuid.uuid4().hex[:12]}"
                         self._conn.execute(
-                            """INSERT OR IGNORE INTO memory_edges (id, source_id, target_id, relation, created_at)
-                               VALUES (?, ?, ?, 'shares_entities', ?)""",
-                            (edge_id, memory_id, target_id, now)
+                            """INSERT OR IGNORE INTO memory_edges
+                               (id, source_id, target_id, relation, created_at, why, provenance)
+                               VALUES (?, ?, ?, 'shares_entities', ?, ?, 'discovered')""",
+                            (edge_id, memory_id, target_id, now,
+                             f"Auto-linked: memories share {r['shared']} entity tags.")
                         )
                         count += 1
                 self._conn.commit()
@@ -2480,9 +2605,12 @@ class MemoryStore:
                     if not existing:
                         edge_id = f"edge_{uuid.uuid4().hex[:12]}"
                         self._conn.execute(
-                            """INSERT OR IGNORE INTO memory_edges (id, source_id, target_id, relation, created_at)
-                               VALUES (?, ?, ?, 'semantically_similar', ?)""",
-                            (edge_id, memory_id, target_id, now)
+                            """INSERT OR IGNORE INTO memory_edges
+                               (id, source_id, target_id, relation, created_at, why, provenance)
+                               VALUES (?, ?, ?, 'semantically_similar', ?, ?, 'discovered')""",
+                            (edge_id, memory_id, target_id, now,
+                             f"Auto-linked: embedding cosine similarity "
+                             f"{float(sims[idx]):.3f} >= {threshold}.")
                         )
                         count += 1
                 self._conn.commit()
@@ -2577,8 +2705,14 @@ class MemoryStore:
         if auto_link and extracted:
             for item in extracted:
                 try:
-                    eid = self.add_edge(item["source_id"], item["target_id"], item["relation"])
+                    eid = self.add_edge(
+                        item["source_id"], item["target_id"], item["relation"],
+                        why=item.get("reason") or
+                        f"Relation mining classified this pair as {item['relation']}.",
+                        provenance="discovered")
                     item["edge_id"] = eid
+                    item["why"] = item.get("reason")
+                    item["provenance"] = "discovered"
                 except Exception as e:
                     logger.debug("Failed to auto-insert mined edge: %s", e)
 
@@ -2618,9 +2752,12 @@ class MemoryStore:
                     if not existing:
                         edge_id = f"edge_{uuid.uuid4().hex[:12]}"
                         self._conn.execute(
-                            """INSERT OR IGNORE INTO memory_edges (id, source_id, target_id, relation, created_at)
-                               VALUES (?, ?, ?, 'supersedes', ?)""",
-                            (edge_id, new_id, old_id, now)
+                            """INSERT OR IGNORE INTO memory_edges
+                               (id, source_id, target_id, relation, created_at, why, provenance)
+                               VALUES (?, ?, ?, 'supersedes', ?, ?, 'supersession')""",
+                            (edge_id, new_id, old_id, now,
+                             f"Backfilled from superseded_by: memory {new_id} "
+                             f"replaced {old_id}.")
                         )
                         counts["supersedes"] += 1
                 self._conn.commit()
