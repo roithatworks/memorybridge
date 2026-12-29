@@ -26,7 +26,16 @@ from config import DEFAULT_PROFILE
 
 # --------------------------------------------------------------------------- #
 def _module_path(name: str) -> str:
-    """Absolute path to an installed top-level module, without importing it."""
+    """Absolute path to an installed top-level module, without importing it.
+
+    Prefer the sibling file next to cli.py: in an editable install run from
+    another directory, find_spec('server') resolves to the server/ package
+    (a namespace package with no origin) instead of server.py, and mb serve
+    fails. The sibling always exists in both editable and wheel installs.
+    """
+    sibling = Path(__file__).resolve().parent / f"{name}.py"
+    if sibling.exists():
+        return str(sibling)
     spec = importlib.util.find_spec(name)
     if spec is None or not spec.origin:
         raise RuntimeError(f"cannot locate module {name!r} — is MemoryBridge installed correctly?")
